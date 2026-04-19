@@ -4,6 +4,10 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
 <meta name="theme-color" content="#F1DDCE"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Skincare"/>
 <title>Skincare Routine</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -74,10 +78,16 @@
     flex-direction: column;
     flex: 1;
     min-height: 0;
-    transition: transform .2s cubic-bezier(.2,.8,.2,1);
   }
-  .content.dragging { transition: none; }
-  .content.bouncing { transition: transform .45s cubic-bezier(.2,.9,.25,1.25); }
+
+  /* page-track is the viewport that holds the swipe-able page(s) */
+  .page-track {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .page-track.animating { pointer-events: none; }
 
   /* ─────────── header ─────────── */
   header.app-header {
@@ -166,14 +176,20 @@
 
   /* ─────────── list ─────────── */
   main.list {
-    flex: 1; overflow-y: auto; overflow-x: hidden;
+    position: absolute; inset: 0;
+    overflow-y: auto; overflow-x: hidden;
     padding: 4px 18px 24px;
     -ms-overflow-style: none; scrollbar-width: none;
-    min-height: 0;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-y: auto;
+    will-change: transform;
+    transition: transform .22s cubic-bezier(.2,.8,.2,1);
   }
   main.list::-webkit-scrollbar { display: none; }
+  main.list.dragging { transition: none; }
+  main.list.bouncing {
+    transition: transform .45s cubic-bezier(.2,.9,.25,1.25);
+  }
 
   section.routine-section { margin-bottom: 14px; }
 
@@ -664,8 +680,11 @@
     ]);
   }
 
-  // ─────────────────── render ───────────────────
+  // ─────────────────── shell & rendering ───────────────────
   const root = document.getElementById('content');
+  let headerEl, toggleEl, trackEl;
+  let isAnimating = false;
+  let currentDragX = 0;
 
   function relDayLabel() {
     const diff = Math.round((state.currentDate - state.today) / (24 * 3600 * 1000));
@@ -676,51 +695,50 @@
     return `In ${diff} days`;
   }
 
-  function render() {
-    root.replaceChildren();
+  function buildShell() {
+    headerEl = el('header', { class: 'app-header' }, [
+      el('div', { class: 'header-row' }, [
+        el('div', { class: 'header-meta' }),
+        el('div', { class: 'ring-wrap' }),
+      ]),
+      el('div', { class: 'week-wrap' }),
+    ]);
+    toggleEl = el('div', { class: 'section-toggle-wrap' }, [
+      el('div', { class: 'section-toggle', role: 'tablist' }),
+    ]);
+    trackEl = el('div', { class: 'page-track' });
+    root.replaceChildren(headerEl, toggleEl, trackEl);
+  }
 
+  function renderHeader() {
     const dayName = dayNameFromJS(state.currentDate);
     const totalDone = countDone(state.currentDate);
     const totalSteps = countTotal(state.currentDate);
-    const isFuture = isoDate(state.currentDate) > isoDate(state.today);
+    headerEl.querySelector('.header-meta').replaceChildren(
+      el('div', { class: 'rel-day' }, relDayLabel()),
+      el('h1', { class: 'day' }, dayName),
+      el('div', { class: 'sub-date' }, fmtMonthDay(state.currentDate)),
+    );
+    headerEl.querySelector('.ring-wrap').replaceChildren(progressRing(totalDone, totalSteps));
+    headerEl.querySelector('.week-wrap').replaceChildren(weekStrip());
+  }
 
-    // header
-    const header = el('header', { class: 'app-header' }, [
-      el('div', { class: 'header-row' }, [
-        el('div', {}, [
-          el('div', { class: 'rel-day' }, relDayLabel()),
-          el('h1', { class: 'day' }, dayName),
-          el('div', { class: 'sub-date' }, fmtMonthDay(state.currentDate)),
-        ]),
-        el('div', { class: 'ring-wrap' }, [progressRing(totalDone, totalSteps)]),
-      ]),
-      weekStrip(),
-    ]);
-    root.appendChild(header);
-
-    // section toggle
+  function renderSectionToggle() {
     const mkSeg = (kind, label, iconFn) => el('button', {
       class: 'seg' + (state.section === kind ? ' active' : ''),
       type: 'button',
       onclick: () => switchSection(kind),
       ariaLabel: label,
     }, [iconFn(13), el('span', {}, label)]);
+    toggleEl.querySelector('.section-toggle').replaceChildren(
+      mkSeg('morning', 'Morning', sunIcon),
+      mkSeg('evening', 'Evening', moonIcon),
+    );
+  }
 
-    const toggle = el('div', { class: 'section-toggle-wrap' }, [
-      el('div', { class: 'section-toggle', role: 'tablist' }, [
-        mkSeg('morning', 'Morning', sunIcon),
-        mkSeg('evening', 'Evening', moonIcon),
-      ]),
-    ]);
-    root.appendChild(toggle);
-
-    // main
-    const animClass =
-      state.navDir !== 0 ? (state.navDir > 0 ? 'anim-left' : 'anim-right')
-      : state.secDir !== 0 ? (state.secDir > 0 ? 'anim-up' : 'anim-down')
-      : '';
-
-    const main = el('main', { class: 'list ' + animClass }, [
+  function buildPage() {
+    const isFuture = isoDate(state.currentDate) > isoDate(state.today);
+    return el('main', { class: 'list' }, [
       sectionBlock(state.section),
       isFuture
         ? el('div', { class: 'future-note' }, `This day hasn't arrived yet — come back ${relDayLabel().toLowerCase()}.`)
@@ -729,13 +747,61 @@
         chevron(state.section === 'morning' ? 'down' : 'up'),
       ]),
     ]);
-    root.appendChild(main);
+  }
 
-    // reset direction flags after paint so future renders don't re-trigger animation
-    requestAnimationFrame(() => {
-      state.navDir = 0;
-      state.secDir = 0;
+  function renderPageInstant() {
+    trackEl.replaceChildren(buildPage());
+    currentDragX = 0;
+  }
+
+  // ─────────────────── slide animation ───────────────────
+  // axis: 'x' (day change) | 'y' (section change)
+  // dir: +1 = forward (out exits to the -side, in enters from +side)
+  //      -1 = back    (out exits to the +side, in enters from -side)
+  function animatePage(axis, dir) {
+    const outgoing = trackEl.querySelector('main.list');
+    if (!outgoing) { renderPageInstant(); return; }
+
+    const dim = axis === 'x' ? trackEl.clientWidth : trackEl.clientHeight;
+    const prop = axis === 'x' ? 'translateX' : 'translateY';
+    const outEnd = dir > 0 ? -dim : dim;
+    const inStart = dir > 0 ? dim : -dim;
+
+    // stop drag/bounce state so the transition to the target is clean
+    outgoing.classList.remove('dragging', 'bouncing');
+
+    // incoming: built off-screen with transitions disabled
+    const incoming = buildPage();
+    incoming.style.transition = 'none';
+    incoming.style.transform = `${prop}(${inStart}px)`;
+    trackEl.appendChild(incoming);
+    trackEl.classList.add('animating');
+    isAnimating = true;
+
+    // force reflow so incoming's starting transform is committed
+    void incoming.offsetWidth;
+
+    const trans = 'transform 360ms cubic-bezier(.2,.8,.2,1)';
+    outgoing.style.transition = trans;
+    incoming.style.transition = trans;
+    outgoing.style.transform = `${prop}(${outEnd}px)`;
+    incoming.style.transform = `${prop}(0)`;
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (outgoing.parentNode) outgoing.remove();
+      incoming.style.transition = '';
+      incoming.style.transform = '';
+      trackEl.classList.remove('animating');
+      isAnimating = false;
+      currentDragX = 0;
+    };
+    incoming.addEventListener('transitionend', (e) => {
+      if (e.propertyName === 'transform') finish();
     });
+    setTimeout(finish, 500); // safety
   }
 
   // ─────────────────── actions ───────────────────
@@ -747,33 +813,50 @@
     day[kind] = sec;
     state.checks = { ...state.checks, [key]: day };
     saveChecks(state.checks);
-    render();
+    renderHeader();        // refresh progress ring + week bars
+    renderPageInstant();   // refresh check state in the list
   }
+
   function goTo(d, dir = 0) {
-    state.navDir = dir;
+    if (isAnimating) return;
+    if (isoDate(d) === isoDate(state.currentDate)) return;
     state.currentDate = d;
-    render();
+    renderHeader();
+    if (dir === 0) {
+      renderPageInstant();
+    } else {
+      animatePage('x', dir);
+    }
   }
+
   function switchSection(kind) {
+    if (isAnimating) return;
     if (state.section === kind) return;
-    state.secDir = kind === 'evening' ? 1 : -1;
+    const dir = kind === 'evening' ? 1 : -1;
     state.section = kind;
-    render();
+    renderSectionToggle();
+    animatePage('y', dir);
   }
+
   function prevDay() { goTo(addDays(state.currentDate, -1), -1); }
-  function nextDay() { goTo(addDays(state.currentDate, 1),   1); }
+  function nextDay() { goTo(addDays(state.currentDate,  1),  1); }
 
   // ─────────────────── swipe (touch + mouse) ───────────────────
   const contentEl = document.getElementById('content');
   let pointer = null;
 
   function setDragX(px) {
-    contentEl.style.transform = px === 0 ? '' : `translateX(${px}px)`;
+    currentDragX = px;
+    const page = trackEl.querySelector('main.list');
+    if (!page) return;
+    page.style.transform = px === 0 ? '' : `translateX(${px}px)`;
   }
 
   function onStart(x, y, isTouch) {
+    if (isAnimating) { pointer = null; return; }
     pointer = { x, y, axis: null, isTouch, dragging: false };
-    contentEl.classList.remove('bouncing');
+    const page = trackEl.querySelector('main.list');
+    if (page) page.classList.remove('bouncing');
   }
   function onMove(x, y, ev) {
     if (!pointer) return;
@@ -783,7 +866,8 @@
       if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
         pointer.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
         if (pointer.axis === 'x') {
-          contentEl.classList.add('dragging');
+          const page = trackEl.querySelector('main.list');
+          if (page) page.classList.add('dragging');
           pointer.dragging = true;
         }
       }
@@ -794,16 +878,15 @@
       const wkStart = sundayOf(state.currentDate);
       const wkEnd = addDays(wkStart, 6);
       const leavingWeek = nextDate < wkStart || nextDate > wkEnd;
-      const damped = leavingWeek ? dx * 0.28 : dx * 0.4;
+      const damped = leavingWeek ? dx * 0.28 : dx * 0.55;
       setDragX(damped);
     }
   }
   function onEnd(x, y) {
     if (!pointer) return;
     const dx = x - pointer.x;
-    const dy = y - pointer.y;
-    const ax = Math.abs(dx), ay = Math.abs(dy);
-    const wasDragging = pointer.dragging;
+    const ax = Math.abs(dx);
+    const page = trackEl.querySelector('main.list');
 
     if (pointer.axis === 'x' && ax > 40) {
       const nextDate = addDays(state.currentDate, dx < 0 ? 1 : -1);
@@ -811,21 +894,26 @@
       const wkEnd = addDays(wkStart, 6);
       const leavingWeek = nextDate < wkStart || nextDate > wkEnd;
       if (leavingWeek) {
-        contentEl.classList.remove('dragging');
-        contentEl.classList.add('bouncing');
-        setDragX(0);
-        setTimeout(() => contentEl.classList.remove('bouncing'), 450);
+        if (page) {
+          page.classList.remove('dragging');
+          page.classList.add('bouncing');
+          page.style.transform = '';
+          setTimeout(() => page.classList.remove('bouncing'), 450);
+        }
+        currentDragX = 0;
       } else {
-        contentEl.classList.remove('dragging');
-        setDragX(0);
+        // commit — animatePage continues from the current mid-drag transform to the target
         dx > 0 ? prevDay() : nextDay();
       }
     } else {
-      contentEl.classList.remove('dragging');
-      setDragX(0);
+      // didn't travel far enough — snap back
+      if (page) {
+        page.classList.remove('dragging');
+        page.style.transform = '';
+      }
+      currentDragX = 0;
     }
     pointer = null;
-    return wasDragging;
   }
 
   // touch
@@ -842,19 +930,26 @@
     onEnd(t.clientX, t.clientY);
   });
   contentEl.addEventListener('touchcancel', () => {
-    if (pointer) { contentEl.classList.remove('dragging'); setDragX(0); pointer = null; }
+    if (pointer) {
+      const page = trackEl.querySelector('main.list');
+      if (page) {
+        page.classList.remove('dragging');
+        page.style.transform = '';
+      }
+      currentDragX = 0;
+      pointer = null;
+    }
   });
 
   // mouse drag (desktop)
   contentEl.addEventListener('mousedown', (e) => {
-    // ignore clicks on interactive controls
     if (e.button !== 0) return;
     if (e.target.closest('button')) return;
     onStart(e.clientX, e.clientY, false);
     e.preventDefault();
   });
   window.addEventListener('mousemove', (e) => { if (pointer && !pointer.isTouch) onMove(e.clientX, e.clientY, null); });
-  window.addEventListener('mouseup', (e) => { if (pointer && !pointer.isTouch) onEnd(e.clientX, e.clientY); });
+  window.addEventListener('mouseup',   (e) => { if (pointer && !pointer.isTouch) onEnd(e.clientX, e.clientY); });
 
   // keyboard (desktop)
   window.addEventListener('keydown', (e) => {
@@ -866,7 +961,10 @@
   });
 
   // ─────────────────── go ───────────────────
-  render();
+  buildShell();
+  renderHeader();
+  renderSectionToggle();
+  renderPageInstant();
 })();
 </script>
 </body>
